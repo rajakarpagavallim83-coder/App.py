@@ -1,0 +1,189 @@
+import streamlit as st
+import pandas as pd
+import matplotlib.pyplot as plt
+import seaborn as sns
+from mpl_toolkits.mplot3d import Axes3D
+from sklearn.cluster import KMeans
+from sklearn.model_selection import train_test_split
+from sklearn.tree import DecisionTreeClassifier
+from sklearn.linear_model import LogisticRegression
+from sklearn.metrics import classification_report, accuracy_score, confusion_matrix
+import base64
+import io
+
+# --- App Title ---
+st.title("Food Infrastructure Analysis App - 3D Clustering Version")
+
+# --- Sidebar ---
+st.sidebar.header("Settings")
+
+# File upload
+uploaded_file = st.sidebar.file_uploader("Upload your CSV file", type="csv")
+
+# Number of clusters
+n_clusters = st.sidebar.slider("Number of clusters for KMeans", 2, 10, 3)
+
+# Test size for train-test split
+test_size = st.sidebar.slider("Test size (fraction) for train-test split", 0.1, 0.5, 0.3)
+
+# Custom labels for classification
+st.sidebar.markdown("**Custom labels for classification bins (comma separated)**")
+labels_input = st.sidebar.text_input("Example: Low,Medium,High", "Low,Medium,High")
+labels = [label.strip() for label in labels_input.split(",")]
+
+if uploaded_file:
+    df = pd.read_csv(uploaded_file)
+    st.subheader("Uploaded Dataset")
+    st.dataframe(df)
+
+    numeric_cols = df.select_dtypes(include=['int64', 'float64']).columns.tolist()
+    all_cols = df.columns.tolist()
+
+    if len(numeric_cols) < 2:
+        st.error("Dataset must contain at least two numeric columns for analysis.")
+    else:
+        # Feature selection
+        st.sidebar.subheader("Select Features for Clustering")
+        x1_col = st.sidebar.selectbox("First numeric feature", numeric_cols, index=0)
+        x2_col = st.sidebar.selectbox("Second numeric feature", numeric_cols, index=1)
+        x3_col = None
+        if len(numeric_cols) >= 3:
+            x3_col = st.sidebar.selectbox("Optional third numeric feature for 3D plot", [None] + numeric_cols, index=0)
+
+        target_col = st.sidebar.selectbox("Target variable for classification (optional)", [None] + all_cols)
+
+        if st.sidebar.button("Run Analysis"):
+            # --- Clustering ---
+            if x3_col and x3_col != "None":
+                X = df[[x1_col, x2_col, x3_col]]
+            else:
+                X = df[[x1_col, x2_col]]
+
+            kmeans = KMeans(n_clusters=n_clusters, random_state=42, n_init=10)
+            df['Cluster'] = kmeans.fit_predict(X)
+
+            # Cluster plot
+            if x3_col and x3_col != "None":
+                fig1 = plt.figure()
+                ax1 = fig1.add_subplot(111, projection='3d')
+                ax1.scatter(df[x1_col], df[x2_col], df[x3_col], c=df['Cluster'], s=50, edgecolors='black')
+                ax1.set_xlabel(x1_col)
+                ax1.set_ylabel(x2_col)
+                ax1.set_zlabel(x3_col)
+                ax1.set_title("3D Clustering Result")
+            else:
+                fig1, ax1 = plt.subplots()
+                ax1.scatter(df[x1_col], df[x2_col], c=df['Cluster'], s=100, edgecolors='black')
+                ax1.set_xlabel(x1_col)
+                ax1.set_ylabel(x2_col)
+                ax1.set_title("2D Clustering Result")
+
+            st.subheader("1. Clustering")
+            st.pyplot(fig1)
+
+            # --- Classification ---
+            if target_col:
+                y = df[target_col]
+                if y.dtype.kind in 'iufc':
+                    y = pd.qcut(y, q=len(labels), labels=labels)
+                X_train, X_test, y_train, y_test = train_test_split(X, y, test_size=test_size, random_state=42)
+
+                # Decision Tree
+                tree = DecisionTreeClassifier()
+                tree.fit(X_train, y_train)
+                y_pred_tree = tree.predict(X_test)
+                tree_acc = accuracy_score(y_test, y_pred_tree)
+                st.subheader("2. Decision Tree Results")
+                st.write(f"Accuracy: {tree_acc:.2f}")
+
+                # Logistic Regression
+                logistic = LogisticRegression(max_iter=200)
+                y_numeric = y.astype('category').cat.codes
+                X_train2, X_test2, y_train2, y_test2 = train_test_split(X, y_numeric, test_size=test_size, random_state=42)
+                logistic.fit(X_train2, y_train2)
+                y_pred_log = logistic.predict(X_test2)
+                report = classification_report(y_test2, y_pred_log, output_dict=False)
+                st.subheader("3. Logistic Regression Report")
+                st.text(report)
+
+                # Confusion Matrix
+                cm = confusion_matrix(y_test2, y_pred_log)
+                fig2, ax2 = plt.subplots()
+                sns.heatmap(cm, annot=True, fmt="d", cmap="Blues",
+                            xticklabels=labels, yticklabels=labels, ax=ax2)
+                ax2.set_xlabel("Predicted")
+                ax2.set_ylabel("Actual")
+                ax2.set_title("Confusion Matrix - Logistic Regression")
+                st.subheader("4. Confusion Matrix")
+                st.pyplot(fig2)
+
+                # Confusion Matrix Table
+                max_val = cm.max()
+                cm_html = "<table border='1' cellpadding='8' cellspacing='0'><tr><th></th>" + "".join([f"<th>{l}</th>" for l in labels]) + "</tr>"
+                for i, row_label in enumerate(labels):
+                    cm_html += f"<tr><th>{row_label}</th>"
+                    for j in range(len(labels)):
+                        intensity = int((cm[i][j] / max_val) * 255) if max_val > 0 else 0
+                        color = f"background-color: rgb({255-intensity}, {255-intensity}, 255);"
+                        cm_html += f"<td style='{color}'>{cm[i][j]}</td>"
+                    cm_html += "</tr>"
+                cm_html += "</table>"
+                st.markdown("### Confusion Matrix Table (with shading)", unsafe_allow_html=True)
+                st.markdown(cm_html, unsafe_allow_html=True)
+
+                # Convert figures to base64 for HTML
+                def fig_to_base64(fig):
+                    buf = io.BytesIO()
+                    fig.savefig(buf, format="png")
+                    buf.seek(0)
+                    return base64.b64encode(buf.read()).decode("utf-8")
+
+                img_base64_cluster = fig_to_base64(fig1)
+                img_base64_cm = fig_to_base64(fig2)
+
+                # HTML Report
+                html_report = f"""
+                <!doctype html>
+                <html>
+                <head>
+                    <title>Food Infrastructure Analysis Report</title>
+                    <style>
+                        body {{ font-family: Arial, sans-serif; margin: 20px; }}
+                        h1 {{ color: darkblue; }}
+                        img {{ max-width: 500px; border: 2px solid #333; margin-bottom: 20px; }}
+                        pre {{ background: #f4f4f4; padding: 10px; border: 1px solid #ccc; }}
+                        table {{ border-collapse: collapse; margin-top: 10px; }}
+                        th, td {{ text-align: center; padding: 8px; }}
+                    </style>
+                </head>
+                <body>
+                    <h1>Food Infrastructure Analysis Report</h1>
+                    <h2>1. Clustering</h2>
+                    <img src="data:image/png;base64,{img_base64_cluster}" alt="Cluster Plot"/>
+                    <h2>2. Decision Tree Accuracy</h2>
+                    <p>Accuracy: <b>{tree_acc:.2f}</b></p>
+                    <h2>3. Logistic Regression Classification Report</h2>
+                    <pre>{report}</pre>
+                    <h2>4. Confusion Matrix</h2>
+                    <img src="data:image/png;base64,{img_base64_cm}" alt="Confusion Matrix Heatmap"/>
+                    <h3>Confusion Matrix Table (with shading)</h3>
+                    {cm_html}
+                </body>
+                </html>
+                """
+
+                # Save and download
+                with open("results.html", "w") as f:
+                    f.write(html_report)
+                st.success("HTML report saved as results.html")
+                with open("results.html", "rb") as f:
+                    st.download_button(
+                        label="Download HTML Report",
+                        data=f,
+                        file_name="results.html",
+                        mime="text/html"
+                    )
+            else:
+                st.info("No target variable selected. Only clustering performed.")
+else:
+    st.info("Please upload a CSV file to start analysis.")
